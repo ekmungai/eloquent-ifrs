@@ -71,6 +71,8 @@ class LineItem extends Model implements Recyclable, Segregatable
      */
     private $vats = [];
 
+    protected $casts = ['gst_details' => 'array'];
+
     /**
      * Check if Vat already exists.
      *

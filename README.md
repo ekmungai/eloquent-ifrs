@@ -25,6 +25,7 @@ This package is a community initiative of [microbooks.io](https://microbooks.io)
   - [Usage](#usage)
     - [DB Collision](#db-collision)
     - [Examples](#examples)
+  - [Indian accounting and GST](#indian-accounting-and-gst)
   - [Changelog](#changelog)
   - [Getting Involved](#getting-involved)
   - [Contributing](#contributing)
@@ -483,6 +484,127 @@ array:1[
 ]
 
 ```
+## Indian accounting and GST
+
+Run the package migrations in the host Laravel application with
+`php artisan migrate`. For a new Indian reporting entity, set
+`india_reporting_framework` to `AS` or `IND_AS`. The entity defaults to an
+April start and `en_IN` formatting when these values are omitted. When adding
+the framework to an existing entity, review its reporting periods before
+changing its financial year. Configure an INR currency for GST posting.
+
+### GST documents and returns
+
+Use `IFRS\India\GstInvoice::post()` with a new transaction and new line
+items. Pass the applicable GST registration for the entity, the parties' legal
+names and addresses, and the place of supply determined under the applicable
+goods or services rules. Use `tax_date` for rate selection and return period
+assignment if it differs from `document_date`. Set `posting_date` separately
+when needed.
+
+```php
+use IFRS\India\GstInvoice;
+use IFRS\Models\LineItem;
+use IFRS\Transactions\ClientInvoice;
+
+$document = GstInvoice::post(
+    new ClientInvoice([
+        'entity_id' => $entityId,
+        'account_id' => $receivableAccountId,
+        'narration' => 'Sale of goods',
+    ]),
+    [
+        'registration' => $sellerGstin,
+        'recipient_gstin' => $buyerGstin,
+        'number' => 'INV-001',
+        'document_date' => '2026-04-01',
+        'place_of_supply' => '27',
+        'supplier_name' => $sellerName,
+        'supplier_address' => $sellerAddress,
+        'recipient_name' => $buyerName,
+        'recipient_address' => $buyerAddress,
+    ],
+    [[
+        'item' => new LineItem([
+            'account_id' => $revenueAccountId,
+            'amount' => 1180,
+            'quantity' => 1,
+            'vat_inclusive' => true,
+        ]),
+        'hsn_sac' => '8471',
+        'description' => 'Computer',
+        'unit' => 'NOS',
+        'rate' => 18,
+        'tax_accounts' => [
+            'cgst' => $outputCgstAccountId,
+            'sgst' => $outputSgstAccountId,
+        ],
+    ]]
+);
+```
+
+Supply the taxable unit value after applicable discounts, or the tax-inclusive
+unit price when `vat_inclusive` is true. The package posts IGST on interstate
+transactions and separates CGST and SGST or UTGST on intrastate transactions.
+It supports percentage-based cess through `cess_rate`. The snapshot preserves
+the component rates, amounts and accounts at posting time.
+
+For repeatable rate selection, store entity-specific rows with
+`IFRS\Models\GstRate::create()` using `hsn_sac`, `classification`, `rate`,
+`valid_from` and optional `valid_to` and `cess_rate`. Omit the line's
+`rate` and `classification` to resolve exactly one effective entry. Maintain
+the catalog against applicable notifications, including exemptions and
+conditions. The caller can provide explicit treatment for a particular line.
+
+Use a `SupplierBill` or `CashPurchase` for inward supplies. Set line `itc`
+to `pending`, `eligible` or `ineligible` and provide the corresponding
+input or suspense control account. Ineligible amounts post to the line's cost
+account. For a domestic reverse-charge purchase from a registered supplier,
+set `reverse_charge` on the document and provide
+`reverse_charge_accounts` by component on each taxable line. The vendor
+balance excludes the self-assessed tax. An outward reverse-charge invoice
+prints the charge status without collecting the tax. For a credit adjustment,
+use the ledger's `CreditNote` for a sale or `DebitNote` for a purchase. For
+a debit note that increases the taxable value, use a positive transaction
+and pass `kind => 'debit_note'`. Both adjustments take
+`original_document_id` from a previously posted GST invoice.
+
+`IFRS\India\GstReturn::prepare($entity, $gstin, $from, $to, $gstr2bRows)`
+returns outward document and HSN working papers, GSTR-3B supply totals, and
+a reconciliation of normalized GSTR-2B rows. Each statement row supplies
+`supplier_gstin`, `kind`, `number`, `document_date`, `taxes` keyed by
+component and the boolean `itc_available`. Review mismatches and reverse-charge
+credit separately before filing. These arrays are for application review and
+export.
+
+`IFRS\India\GstEInvoice::payload()` builds a domestic B2B INV-01 payload from
+a posted invoice or adjustment. Supply the seller and buyer cities and PINs.
+The host application can submit it using its authenticated Invoice
+Registration Portal client, then pass the IRP response to
+`GstEInvoice::recordResponse()` to persist the IRN, acknowledgement, signed
+invoice and signed QR code.
+
+### Schedule III and audit history
+
+Use `IFRS\India\ScheduleIII::prepare($entity, $year, $division, $mapping,
+$notes, $equityMovements)` to build comparative working papers. The year
+argument is the calendar year in which the financial year starts. Provide a
+mapping keyed by ledger account ID with a `section`, `line` label and
+optional `note` reference. For example, map trade receivables to
+`current_assets` and operating income to `revenue_from_operations`. For
+Ind AS reports, equity movements are keyed by statement line and by
+`current` or `previous`, with named signed amounts for each movement.
+Review unmapped balances, equity movements and any balance difference before
+issuing statements. The company supplies the applicable Schedule III division,
+recognition and measurement entries, and entity-specific disclosures.
+
+On SQLite, MySQL/MariaDB and PostgreSQL, the audit migration installs database
+triggers that write dated before-and-after entries to the prefixed
+`accounting_audit_entries` table. The history starts at migration and covers
+inserts, updates and deletes on the package's accounting tables, including
+direct SQL writes. Maintain auditor access, backups and database privileges
+that restrict schema changes and truncation by application users.
+
 ## Changelog
 
 Please see [CHANGELOG](CHANGELOG.md) for more information about recent changes.

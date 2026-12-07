@@ -52,7 +52,8 @@ return [
      */
     'locales' => [
         'en_GB',
-        'ar_BH'
+        'ar_BH',
+        'en_IN',
     ],
 
     /*

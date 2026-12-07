@@ -127,24 +127,24 @@ class Ledger extends Model implements Segregatable
     {
         $rate = $transaction->exchangeRate->rate;
         foreach ($transaction->getLineItems() as $lineItem) {
+            $gst = $lineItem->gst_details;
+            $amount = $gst === null
+                ? $lineItem->amount * $rate * $lineItem->quantity
+                : $gst['taxable_value'] * $rate;
+            self::postPair($transaction, $lineItem, $transaction->account_id, $lineItem->account_id, $amount);
 
-            list($post, $folio) = Ledger::getLedgers($transaction);
-
-            // identical double entry data
-            $post->transaction_id = $folio->transaction_id = $transaction->id;
-            $post->currency_id = $folio->currency_id = $transaction->currency_id;
-            $post->posting_date = $folio->posting_date = $transaction->transaction_date;
-            $post->line_item_id = $folio->line_item_id = $lineItem->id;
-            $post->vat_id = $folio->vat_id = $lineItem->vat_id;
-            $post->amount = $folio->amount = $lineItem->amount * $rate * $lineItem->quantity;
-            $post->rate = $folio->rate = $rate;
-
-            // different double entry data
-            $post->post_account = $folio->folio_account = $transaction->account_id;
-            $post->folio_account = $folio->post_account = $lineItem->account_id;
-
-            $post->save();
-            $folio->save();
+            foreach ($gst['components'] ?? [] as $component) {
+                if ($component['amount'] == 0) {
+                    continue;
+                }
+                self::postPair(
+                    $transaction,
+                    $lineItem,
+                    $component['payable_account_id'] ?? $transaction->account_id,
+                    $component['tax_account_id'],
+                    $component['amount'] * $rate
+                );
+            }
 
             if (count($lineItem->appliedVats) > 0) {
                 Ledger::postVat($lineItem->appliedVats, $transaction, $lineItem);
@@ -153,6 +153,27 @@ class Ledger extends Model implements Segregatable
 
         // reload ledgers to reflect changes
         $transaction->load('ledgers');
+    }
+
+    private static function postPair(
+        Transaction $transaction,
+        LineItem $lineItem,
+        int $mainAccount,
+        int $offsetAccount,
+        float $amount
+    ): void {
+        [$post, $folio] = self::getLedgers($transaction);
+        $post->transaction_id = $folio->transaction_id = $transaction->id;
+        $post->currency_id = $folio->currency_id = $transaction->currency_id;
+        $post->posting_date = $folio->posting_date = $transaction->transaction_date;
+        $post->line_item_id = $folio->line_item_id = $lineItem->id;
+        $post->vat_id = $folio->vat_id = $lineItem->vat_id;
+        $post->amount = $folio->amount = $amount;
+        $post->rate = $folio->rate = $transaction->exchangeRate->rate;
+        $post->post_account = $folio->folio_account = $mainAccount;
+        $post->folio_account = $folio->post_account = $offsetAccount;
+        $post->save();
+        $folio->save();
     }
 
     /**

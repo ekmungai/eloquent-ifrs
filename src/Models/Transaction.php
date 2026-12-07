@@ -146,17 +146,14 @@ class Transaction extends Model implements Segregatable, Recyclable, Clearable, 
     /**
      * Check if LineItem already exists.
      *
-     * @param int $id
+     * @param LineItem $lineItem
      *
      * @return int|false
      */
-    private function lineItemExists(?int $id = null)
+    private function lineItemExists(LineItem $lineItem)
     {
-        return collect($this->items)->search(
-            function ($item, $key) use ($id) {
-                return $item->id == $id;
-            }
-        );
+        return collect($this->items)->search(static fn (LineItem $item) => $item === $lineItem
+            || ($item->exists && $lineItem->exists && $item->id == $lineItem->id));
     }
 
     /**
@@ -346,6 +343,11 @@ class Transaction extends Model implements Segregatable, Recyclable, Clearable, 
         return $this->hasMany(LineItem::class, 'transaction_id', 'id');
     }
 
+    public function gstDocument()
+    {
+        return $this->hasOne(GstDocument::class, 'transaction_id');
+    }
+
     /**
      * The model attached to the transaction.
      *
@@ -464,7 +466,7 @@ class Transaction extends Model implements Segregatable, Recyclable, Clearable, 
     public function getLineItems()
     {
         foreach ($this->lineItems as $lineItem) {
-            if ($this->lineItemExists($lineItem->id) === false) {
+            if ($this->lineItemExists($lineItem) === false) {
                 $this->items[] = $lineItem;
             }
         }
@@ -555,7 +557,7 @@ class Transaction extends Model implements Segregatable, Recyclable, Clearable, 
 
         $this->getLineItems();
 
-        if ($this->lineItemExists($lineItem->id) === false) {
+        if ($this->lineItemExists($lineItem) === false) {
             $this->items[] = $lineItem;
             return true;
         }
@@ -573,7 +575,7 @@ class Transaction extends Model implements Segregatable, Recyclable, Clearable, 
             throw new PostedTransaction("remove LineItems from");
         }
 
-        $key = $this->lineItemExists($lineItem->id);
+        $key = $this->lineItemExists($lineItem);
 
         if ($key !== false) {
             unset($this->items[$key]);
@@ -677,6 +679,9 @@ class Transaction extends Model implements Segregatable, Recyclable, Clearable, 
      */
     public function post(): void
     {
+        if ($this->exists && $this->getRawOriginal('gst_posted')) {
+            throw new PostedTransaction('repost');
+        }
         if (empty($this->getLineItems())) {
             throw new MissingLineItem();
         }
@@ -693,10 +698,26 @@ class Transaction extends Model implements Segregatable, Recyclable, Clearable, 
     }
 
     /**
+     * GST document dates can include the first day of the reporting period.
+     */
+    private function permitsPeriodStart(): bool
+    {
+        foreach ($this->items as $lineItem) {
+            if ($lineItem->gst_details === null) {
+                return false;
+            }
+        }
+        return $this->items !== [];
+    }
+
+    /**
      * Relate LineItems to Transaction.
      */
     public function save(array $options = []): bool
     {
+        if ($this->exists && $this->getRawOriginal('gst_posted') && $this->isDirty()) {
+            throw new PostedTransaction('change');
+        }
         if (is_null($this->entity_id)) {
             $entity = Auth::user()->entity;
         } else {
@@ -715,7 +736,8 @@ class Transaction extends Model implements Segregatable, Recyclable, Clearable, 
 
         $period = ReportingPeriod::getPeriod(Carbon::parse($this->transaction_date), $entity);
 
-        if (ReportingPeriod::periodStart($this->transaction_date, $entity)->eq(Carbon::parse($this->transaction_date))) {
+        if (ReportingPeriod::periodStart($this->transaction_date, $entity)->eq(Carbon::parse($this->transaction_date))
+            && $entity?->india_reporting_framework === null && !$this->permitsPeriodStart()) {
             throw new InvalidTransactionDate();
         }
 

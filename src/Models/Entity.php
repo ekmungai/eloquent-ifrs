@@ -24,6 +24,7 @@ use IFRS\Interfaces\Recyclable;
 
 use IFRS\Traits\Recycling;
 use IFRS\Traits\ModelTablePrefix;
+use InvalidArgumentException;
 
 /**
  * Class Entity
@@ -55,6 +56,7 @@ class Entity extends Model implements Recyclable
         'year_start',
         'multi_currency',
         'locale',
+        'india_reporting_framework',
     ];
 
     /**
@@ -250,6 +252,13 @@ class Entity extends Model implements Recyclable
      */
     public function save(array $options = []): bool
     {
+        if ($this->india_reporting_framework !== null) {
+            $this->year_start ??= 4;
+            if ($this->year_start != 4 || !in_array($this->india_reporting_framework, ['AS', 'IND_AS'], true)) {
+                throw new InvalidArgumentException('Indian reporting requires an April-start year and either AS or IND_AS.');
+            }
+            $this->locale ??= 'en_IN';
+        }
         if (is_null($this->locale)) {
             $this->locale = config('ifrs.locales')[0];
         } else {
